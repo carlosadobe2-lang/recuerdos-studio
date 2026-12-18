@@ -39,7 +39,49 @@ $("#auto").onclick=()=>{clips.forEach((c,i)=>{c.duration=4;c.transition=i%3===0?
 $("#prev").onclick=()=>select(selected-1);$("#next").onclick=()=>select(selected+1);
 $("#play").onclick=()=>{if(playing){cancelAnimationFrame(playbackRaf);playing=false;$("#play").textContent="▶";return}if(!clips.length)return;playing=true;$("#play").textContent="Ⅱ";let offset=clips.slice(0,Math.max(0,selected)).reduce((sum,c)=>sum+c.duration,0);playbackStart=performance.now()-offset*1000;const tick=now=>{if(!playing)return;const elapsed=(now-playbackStart)/1000,total=totalDuration();if(elapsed>=total){drawTimelineFrame(ctx,total-.001,canvas.width,canvas.height);playing=false;$("#play").textContent="▶";$("#timecode").textContent=`${fmt(total)} / ${fmt(total)}`;return}const idx=drawTimelineFrame(ctx,elapsed,canvas.width,canvas.height);if(idx!==selected){selected=idx;document.querySelectorAll(".clip").forEach((el,i)=>el.classList.toggle("selected",i===idx))}$("#timecode").textContent=`${fmt(elapsed)} / ${fmt(total)}`;playbackRaf=requestAnimationFrame(tick)};playbackRaf=requestAnimationFrame(tick)};
 $("#newProject").onclick=()=>{if(!confirm("¿Crear un proyecto nuevo? Se quitarán las fotos actuales."))return;clips=[];selected=-1;render();ctx.clearRect(0,0,canvas.width,canvas.height);$("#projectName").value="Mis mejores recuerdos"};
-$("#exportTop").onclick=$("#exportSide").onclick=exportVideo;$("#closeModal").onclick=()=>$("#modal").classList.add("hidden");
+$("#exportTop").onclick=$("#exportSide").onclick=exportVideo;$("#exportPremiere").onclick=exportPremiereProject;$("#closeModal").onclick=()=>$("#modal").classList.add("hidden");
+
+function xmlEsc(v){return String(v??"").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;").replace(/'/g,"&apos;")}
+async function exportPremiereProject(){
+ if(!clips.length){alert("Primero agregá fotografías.");return}
+ $("#modal").classList.remove("hidden");$("#downloadArea").innerHTML="";$("#exportStatus").textContent="Preparando proyecto para Premiere Pro…";setProgress(1);
+ try{
+  if(!window.JSZip){await new Promise((resolve,reject)=>{const sc=document.createElement("script");sc.src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js";sc.onload=resolve;sc.onerror=()=>reject(new Error("No se pudo cargar el generador ZIP. Revisá tu conexión."));document.head.appendChild(sc)})}
+  const fps=Number($("#fps").value)||30,parts=$("#resolution").value.split("x").map(Number);let width=parts[0],height=parts[1];
+  if($("#aspect").value==="9:16"&&width>height)[width,height]=[height,width];
+  if($("#aspect").value==="16:9"&&width<height)[width,height]=[height,width];
+  if($("#aspect").value==="1:1")width=height=Math.min(width,height);
+  const zip=new JSZip(),media=zip.folder("Media"),used=new Set();
+  const safeName=(name,i)=>{let base=(name||("foto_"+(i+1))).normalize("NFD").replace(/[\u0300-\u036f]/g,"").replace(/[^a-zA-Z0-9._-]+/g,"_");if(!/\.[a-z0-9]{2,5}$/i.test(base))base+=".jpg";let out=base,n=2;while(used.has(out.toLowerCase())){const dot=base.lastIndexOf(".");out=base.slice(0,dot)+"_"+(n++)+base.slice(dot)}used.add(out.toLowerCase());return out};
+  const frames=clips.map(c=>Math.max(1,Math.round(c.duration*fps))),totalFrames=frames.reduce((a,b)=>a+b,0);
+  let cursor=0,clipXml="";
+  for(let i=0;i<clips.length;i++){
+   const c=clips[i],name=safeName(c.name,i),duration=frames[i],id="file"+(i+1);
+   media.file(name,c.file);
+   clipXml+='<clipitem id="clip'+(i+1)+'"><name>'+xmlEsc(name)+'</name><duration>'+duration+'</duration><rate><timebase>'+fps+'</timebase><ntsc>FALSE</ntsc></rate><start>'+cursor+'</start><end>'+(cursor+duration)+'</end><in>0</in><out>'+duration+'</out><enabled>TRUE</enabled><masterclipid>master'+(i+1)+'</masterclipid><file id="'+id+'"><name>'+xmlEsc(name)+'</name><pathurl>file://localhost/Media/'+encodeURIComponent(name)+'</pathurl><rate><timebase>'+fps+'</timebase><ntsc>FALSE</ntsc></rate><duration>'+duration+'</duration><media><video><samplecharacteristics><rate><timebase>'+fps+'</timebase><ntsc>FALSE</ntsc></rate><width>'+(c.img.naturalWidth||c.img.width)+'</width><height>'+(c.img.naturalHeight||c.img.height)+'</height><anamorphic>FALSE</anamorphic><pixelaspectratio>square</pixelaspectratio><fielddominance>none</fielddominance></samplecharacteristics></video></media></file><compositemode>normal</compositemode></clipitem>';
+   if(i<clips.length-1&&c.transition==="fade"){
+    const td=Math.min(Math.round((c.transitionDuration||1)*fps),Math.floor(duration/2),Math.floor(frames[i+1]/2));
+    if(td>0)clipXml+='<transitionitem><start>'+(cursor+duration-td)+'</start><end>'+(cursor+duration+td)+'</end><alignment>center</alignment><rate><timebase>'+fps+'</timebase><ntsc>FALSE</ntsc></rate><effect><name>Cross Dissolve</name><effectid>Cross Dissolve</effectid><effectcategory>transition</effectcategory><effecttype>transition</effecttype><mediatype>video</mediatype></effect></transitionitem>';
+   }
+   cursor+=duration;setProgress(5+Math.round((i+1)/clips.length*45));
+  }
+  let audioXml="";
+  if(music){
+   const mn=safeName(music.name,clips.length);media.file(mn,music);
+   const gain=20*Math.log10(Math.max(.0001,Number($("#volume").value)/100));
+   audioXml='<track><enabled>TRUE</enabled><locked>FALSE</locked><clipitem id="audio1"><name>'+xmlEsc(mn)+'</name><duration>'+totalFrames+'</duration><rate><timebase>'+fps+'</timebase><ntsc>FALSE</ntsc></rate><start>0</start><end>'+totalFrames+'</end><in>0</in><out>'+totalFrames+'</out><file id="audiofile1"><name>'+xmlEsc(mn)+'</name><pathurl>file://localhost/Media/'+encodeURIComponent(mn)+'</pathurl><rate><timebase>'+fps+'</timebase><ntsc>FALSE</ntsc></rate><duration>'+totalFrames+'</duration><media><audio><samplecharacteristics><depth>16</depth><samplerate>48000</samplerate></samplecharacteristics><channelcount>2</channelcount></audio></media></file><sourcetrack><mediatype>audio</mediatype><trackindex>1</trackindex></sourcetrack><filter><effect><name>Audio Levels</name><effectid>audiolevels</effectid><effectcategory>audiolevels</effectcategory><effecttype>audio</effecttype><mediatype>audio</mediatype><parameter><parameterid>level</parameterid><value>'+gain+'</value></parameter></effect></filter></clipitem></track>';
+  }
+  const projectName=($("#projectName").value||"Recuerdos").trim();
+  const xml='<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE xmeml><xmeml version="5"><sequence id="sequence-1"><name>'+xmlEsc(projectName)+'</name><duration>'+totalFrames+'</duration><rate><timebase>'+fps+'</timebase><ntsc>FALSE</ntsc></rate><in>0</in><out>'+totalFrames+'</out><timecode><rate><timebase>'+fps+'</timebase><ntsc>FALSE</ntsc></rate><string>00:00:00:00</string><frame>0</frame><displayformat>NDF</displayformat></timecode><media><video><format><samplecharacteristics><rate><timebase>'+fps+'</timebase><ntsc>FALSE</ntsc></rate><width>'+width+'</width><height>'+height+'</height><anamorphic>FALSE</anamorphic><pixelaspectratio>square</pixelaspectratio><fielddominance>none</fielddominance></samplecharacteristics></format><track><enabled>TRUE</enabled><locked>FALSE</locked>'+clipXml+'</track></video><audio>'+audioXml+'<numOutputChannels>2</numOutputChannels></audio></media></sequence></xmeml>';
+  zip.file("Premiere_Project.xml",xml);
+  zip.file("LEEME.txt","PROYECTO PARA ADOBE PREMIERE PRO\n\n1. Extraé toda la carpeta ZIP en una ubicación fija.\n2. En Premiere: Archivo > Importar y seleccioná Premiere_Project.xml.\n3. Si solicita localizar archivos, elegí la carpeta Media y relocalizá el primero; luego debería encontrar los demás.\n4. Guardá como .prproj desde Archivo > Guardar como.\n5. Exportá desde Premiere usando Mercury Playback Engine GPU Acceleration (Metal en Mac compatible o CUDA en NVIDIA).\n\nSecuencia: "+width+"x"+height+" a "+fps+" fps. Incluye "+clips.length+" fotografías"+(music?" y música":"")+". XML FCP7 (xmeml), no un .prproj nativo. Los fundidos se traducen a Cross Dissolve; las demás transiciones visuales deben recrearse en Premiere.\n");
+  setProgress(60);$("#exportStatus").textContent="Empaquetando medios y secuencia…";
+  const blob=await zip.generateAsync({type:"blob",compression:"DEFLATE",compressionOptions:{level:3}},meta=>setProgress(60+Math.round(meta.percent*.38)));
+  const url=URL.createObjectURL(blob),link=document.createElement("a");link.href=url;link.download=(projectName.replace(/[^\w-]+/g,"_")||"Recuerdos")+"_Premiere.zip";link.className="download";link.textContent="Descargar proyecto para Premiere (.ZIP)";$("#downloadArea").append(link);
+  setProgress(100);$("#exportStatus").textContent="¡Proyecto para Premiere preparado!";$("#progressText").textContent=(blob.size/1024/1024).toFixed(1)+" MB · XML + "+clips.length+" fotos"+(music?" + música":"");
+ }catch(err){console.error(err);$("#exportStatus").textContent="No se pudo preparar el proyecto.";$("#downloadArea").innerHTML='<p class="tiny">'+xmlEsc(err.message||String(err))+'</p>'}
+}
+
 async function exportVideo(){
  if(!clips.length){alert("Primero agregá fotografías.");return}
  $("#modal").classList.remove("hidden");$("#downloadArea").innerHTML="";$("#exportStatus").textContent="Preparando exportación nativa…";setProgress(1);
